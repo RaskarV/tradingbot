@@ -27,10 +27,22 @@ CONSENT_YES = re.compile(r"^\s*(yes|y|i agree|agree|ok|okay|sure|accept|i accept
 CONSENT_NO = re.compile(r"^\s*(no|n|no thanks|decline|i disagree|disagree)\s*[.!]*\s*$", re.I)
 BOOK_NO = re.compile(r"\b(not now|maybe later|later|nope|no)\b", re.I)
 BOOK_YES = re.compile(r"\b(yes|yeah|yep|sure|book|schedule|call|interested|ok|okay)\b", re.I)
+TALK_RE = re.compile(
+    r"\b(talk|speak|chat|connect)\s+(to|with)\s+(a\s+|an\s+|the\s+|your\s+)?"
+    r"(person|human|agent|someone|somebody|representative|advis[eo]r|team|counsel+or|mentor)\b"
+    r"|\b(real|actual)\s+(person|human)\b|\bhuman\s+(agent|help|support)\b"
+    r"|^\s*(human|agent|representative)\s*[.!?]*\s*$|\bcall me\b", re.I)
 PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 B_CONSENT = ["I agree", "No thanks"]
 B_BOOK = ["Yes, book a call", "Not now"]
+B_TALK = "Talk to a person"
+TALK_COOLDOWN = timedelta(minutes=10)         # at most one sales alert per lead per 10 minutes
+# Used when a client YAML has no such message yet (the YAML wording wins when present).
+DEFAULT_MESSAGES = {
+    "talk_to_person_ack": "Of course! I've let our team know you'd like to talk to a person. "
+                          "They'll get in touch with you soon.",
+}
 
 
 class _Safe(dict):
@@ -41,6 +53,8 @@ class _Safe(dict):
 def normalize_phone(text: str, default_cc: str):
     d = re.sub(r"[\s\-().]", "", text)
     if not re.fullmatch(r"\+?\d{8,15}", d):
+        return None
+    if not re.fullmatch(r"\+[1-9]\d{0,3}", default_cc or ""):
         return None
     if d.startswith("+"):
         return d
@@ -64,8 +78,13 @@ class Ctx:
 
 
 class FlowEngine:
-    def __init__(self, store, outbound, notifier, client, settings, clock=None, agent=None):
+    def __init__(self, store, outbound, notifier, client, settings, clock=None, agent=None, lead_sink=None):
         self.agent = agent
+        self.lead_sink = lead_sink                 # optional: saves leads to a Google Sheet
+        self._synced: dict = {}
+        self._sync_pending: dict = {}
+        self._syncing: set = set()
+        self._sync_tasks: set = set()
         self.store, self.outbound, self.notifier = store, outbound, notifier
         self.client, self.settings = client, settings
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -84,13 +103,52 @@ class FlowEngine:
             return template
 
     async def _say(self, c: Ctx, text, kind="flow", buttons=None, attachment=None, raw=False):
+        lead = c.lead
+        if lead.consent_given and not lead.opted_out and kind in ("flow", "answer", "agent", "service") \
+                and B_TALK not in (buttons or []):
+            buttons = list(buttons or []) + [B_TALK]          # "Talk to a person" stays available
         res = await self.outbound.send(c.lead, text if raw else self._render(text, c.lead), kind=kind,
                                        now=c.now, buttons=buttons, attachment=attachment)
         c.out.append(res)
         return res
 
     async def _msg(self, c: Ctx, key, kind="flow", buttons=None, attachment=None):
-        return await self._say(c, self.client.messages[key], kind, buttons, attachment)
+        template = self.client.messages.get(key) or DEFAULT_MESSAGES[key]
+        return await self._say(c, template, kind, buttons, attachment)
+
+    async def _alert(self, text):
+        """Sales alerts must never break the conversation."""
+        try:
+            await self.notifier.notify(text)
+        except Exception as exc:  # noqa: BLE001
+            self.store.audit("notify_failed", error=type(exc).__name__)
+
+    def _lead_card(self, lead) -> str:
+        return "\n".join([
+            f"Name: {lead.name or '-'}", f"Phone: {lead.phone or 'not shared yet'}",
+            f"Telegram: tg://user?id={lead.user_id}",
+            f"Source: {lead.source or '-'} / {lead.campaign or '-'}",
+            "Answers: " + ("; ".join(f"{k}={v}" for k, v in lead.answers.items()) or "-")])
+
+    async def _talk_to_person(self, c: Ctx, text: str):
+        lead = c.lead
+        recently = lead.human_requested_at is not None and c.now - lead.human_requested_at < TALK_COOLDOWN
+        if not recently:
+            lead.human_requested_at = c.now
+            self._ticket(c, "human_requested", text[:200])
+            self.store.audit("human_requested", user_id=lead.user_id)
+            await self._alert("LEAD WANTS TO TALK TO A PERSON\n" + self._lead_card(lead)
+                              + f"\nStage: {lead.stage}\nTheir message: {text[:200]}")
+        await self._msg(c, "talk_to_person_ack")
+        await self._reprompt(c)
+
+    async def _alert_yes(self, c: Ctx):
+        lead = c.lead
+        if lead.yes_alerted:
+            return
+        lead.yes_alerted = True
+        await self._alert("HOT LEAD - tapped \"Yes, book a call\" (booking link sent, not booked yet)\n"
+                          + self._lead_card(lead))
 
     def _ticket(self, c: Ctx, reason, detail):
         self.store.add_ticket(c.lead.user_id, reason, detail, c.now)
@@ -98,6 +156,47 @@ class FlowEngine:
     # ---------- entry point ----------
     async def handle(self, user_id, text="", *, update_id=None, contact_phone=None, now=None):
         now = now or self.clock()
+        out = await self._handle(user_id, text, update_id=update_id, contact_phone=contact_phone, now=now)
+        self._sync(user_id, now)
+        return out
+
+    def _sync(self, user_id, now):
+        """Queue a Google-Sheet update if this lead's row changed. Never blocks or breaks the chat."""
+        if self.lead_sink is None:
+            return
+        lead = self.store.get_lead(user_id)
+        if lead is None or not (lead.consent_given or lead.opted_out) or lead.stage == "declined":
+            return                                          # nothing is saved without consent
+        from app.leads.sheets_sink import comparable, snapshot
+        row = snapshot(lead, now)
+        if self._synced.get(user_id) == comparable(row):
+            return
+        self._sync_pending[user_id] = row
+        if user_id not in self._syncing:
+            self._syncing.add(user_id)
+            task = asyncio.create_task(self._push_row(user_id))
+            self._sync_tasks.add(task)
+            task.add_done_callback(self._sync_tasks.discard)
+
+    async def _push_row(self, user_id):
+        from app.leads.sheets_sink import comparable
+        try:
+            while user_id in self._sync_pending:
+                row = self._sync_pending.pop(user_id)
+                try:
+                    await self.lead_sink.push(row)
+                    self._synced[user_id] = comparable(row)
+                except Exception as exc:  # noqa: BLE001 - stays "dirty" and is retried on the lead's next event
+                    self.store.audit("sheet_sync_failed", user_id=user_id, error=str(exc)[:80])
+                    break
+        finally:
+            self._syncing.discard(user_id)
+            if user_id in self._sync_pending:
+                task = asyncio.create_task(self._push_row(user_id))
+                self._sync_tasks.add(task)
+                task.add_done_callback(self._sync_tasks.discard)
+
+    async def _handle(self, user_id, text="", *, update_id=None, contact_phone=None, now=None):
         if update_id is not None and self.store.seen_update((user_id, update_id)):
             return []
         async with self._locks[user_id]:
@@ -127,6 +226,9 @@ class FlowEngine:
                 return c.out
             if lead.stage == "consent_pending":
                 await self._on_consent(c, text)
+                return c.out
+            if text and TALK_RE.search(text):
+                await self._talk_to_person(c, text)
                 return c.out
             if lead.booked:
                 await self._after_booking(c, text)
@@ -158,6 +260,13 @@ class FlowEngine:
         lead = c.lead
         if created or lead.opted_out or lead.stage == "declined":
             lead.opted_out, lead.consent_given = False, False
+            lead.name, lead.phone = None, None
+            lead.answers = {}
+            lead.awaiting = None
+            lead.booked, lead.guide_sent = False, False
+            lead.booking_link_sent, lead.qualified = False, False
+            lead.yes_alerted, lead.human_requested_at = False, None
+            lead.booking_slot = None
             lead.stage = "consent_pending"
             await self._msg(c, "intro", "onboarding")
             await self._msg(c, "consent_prompt", "onboarding", buttons=B_CONSENT)
@@ -262,6 +371,7 @@ class FlowEngine:
         elif BOOK_YES.search(text):
             lead.booking_link_sent = True
             await self._msg(c, "booking_link")
+            await self._alert_yes(c)
         else:
             await self._answer_question(c, text)
 
@@ -282,6 +392,7 @@ class FlowEngine:
             if kind == "booking":
                 c.lead.booking_link_sent = True
                 await self._msg(c, "booking_link")
+                await self._alert_yes(c)
             elif kind == "resource":
                 magnet = next(m for m in self.client.lead_magnets if m["id"] == rid)
                 path = self.settings.get(magnet["path_env"])
@@ -314,6 +425,7 @@ class FlowEngine:
             return False
         c = Ctx(lead, now)
         lead.booked, lead.stage, lead.awaiting = True, "booked", None
+        lead.booking_slot = slot
         cancelled = self.store.cancel_jobs(user_id, "booked")
         self.store.add_handoff(user_id=user_id, name=lead.name, phone=lead.phone, source=lead.source,
                                campaign=lead.campaign, answers=dict(lead.answers), slot=slot, ts=now)
@@ -326,4 +438,5 @@ class FlowEngine:
             f"Slot: {slot or 'see booking tool'}"])
         await self.notifier.notify(summary)
         await self._msg(c, "booking_confirmed", "service")
+        self._sync(user_id, now)
         return True

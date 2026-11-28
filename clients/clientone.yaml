@@ -3,12 +3,12 @@
 # Secrets are NEVER stored here: *_env entries are the NAMES of environment variables.
 client:
   slug: clientone
-  name: Nishi's Solutions
+  name: Nishis Solutions
   industry: financial_education
-  business_description: "Nishi's Solutions is a financial education company that provides courses and resources to help individuals understand the stock market and make informed investment decisions."
-  target_audience: "Individuals interested in learning about the stock market and financial education."
+  business_description: a stock market education company offering the 2-month course Stock Market Trading Operations and Management
+  target_audience: beginners and aspiring traders in India who want to learn how the stock market works
   default_country_code: "+91"
-  privacy_notice: "We are committed to protecting your privacy. Your information will be used to provide you with educational content and to contact you about our services. You can opt out at any time."         # client's approved privacy notice text (needs legal review)
+  privacy_notice: "Privacy notice (DRAFT, pending legal review): Nishis Solutions collects your name, phone number, Telegram ID and your answers to a few questions, so that our team can send you our free guide, contact you about our course, and follow up with you. Your details are seen by our sales team and stored in tools we use to manage leads (such as Google Sheets). If you ask the assistant a question, the text of that question may be processed by an AI service provider. You can reply STOP at any time to stop messages and ask us to stop using your data."
 brand_voice:
   tone: friendly, clear, educational
 funnel:
@@ -33,15 +33,19 @@ messages:                              # DRAFT wording - client/legal must appro
   advice_deflection: "I'm an educational assistant, so I can't give personal recommendations about what to buy or sell. I'm happy to explain concepts, and our team can talk about the course on a call."
   faq_fallback: "I don't have verified information on that, so I won't guess. I've passed your question to our team."
   welcome_back: "Welcome back, {name}!"
+  talk_to_person_ack: "Of course! I've let our team know you'd like to talk to a person. They'll get in touch with you soon."
 faqs:
+  - q: "What is the name of the course?"
+    a: "The course is called Stock Market Trading Operations and Management."
+    keywords: [course, name, called, program, programme]
   - q: "What is the course fee?"
-    a: abc
-    keywords: [fee, fees, price, cost]
+    a: "The fee for Stock Market Trading Operations and Management is ₹20,000. If you'd like to enrol or have questions about payment, you can book a free call with our team."
+    keywords: [fee, fees, price, cost, pay, payment, charges, rupees]
   - q: "How long is the course?"
-    a: x months
-    keywords: [duration, long, weeks, months]
+    a: "The course runs for 2 months."
+    keywords: [duration, long, length, weeks, months, month, time]
   - q: "What topics does the course cover?"
-    a: The course covers a range of topics including stock market fundamentals, technical analysis, risk management, and investment strategies.
+    a: FILL_IN
     keywords: [syllabus, curriculum, topics, covers]
 qualification:
   questions:
@@ -49,7 +53,7 @@ qualification:
     - { key: learning_goal, prompt: "What would you most like to learn or achieve through a course like this?" }
     - { key: time_commitment, prompt: "Roughly how many hours a week could you set aside for learning?" }
 lead_magnets:
-  - { id: free_guide, title: "The Complete Guide to Trading", path_env: FREE_GUIDE_PATH }
+  - { id: free_guide, title: Free Stock Market Learning Guide, path_env: FREE_GUIDE_PATH }
 booking: { provider: calcom, url_env: BOOKING_URL }
 followups:
   schedule:                            # days counted from the moment the free guide is delivered

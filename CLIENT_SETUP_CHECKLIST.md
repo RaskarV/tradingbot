@@ -6,7 +6,9 @@ Run `python -m app.main check-config` any time: it lists exactly what is still m
 - [ ] Telegram bot created via @BotFather: TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME
 - [ ] Sales team Telegram chat id: SALES_NOTIFICATION_CHAT_ID
 - [ ] Booking link (Cal.com or Calendly): BOOKING_URL
-- [ ] LLM provider account owned by the client: LLM_PROVIDER=anthropic, LLM_API_KEY, LLM_MODEL (model id from provider docs)
+- [ ] LLM provider account owned by the client: LLM_PROVIDER=anthropic or groq, LLM_API_KEY, LLM_MODEL (model id from provider docs)
+- [ ] Google Sheet + Apps Script for lead saving (GOOGLE_SHEET_SETUP.md): SHEETS_WEBHOOK_URL, SHEETS_WEBHOOK_SECRET
+- [ ] Cal.com account, event with a required phone field, webhook secret: CAL_WEBHOOK_SECRET
 - [ ] Free guide PDF file: FREE_GUIDE_PATH
 - [ ] Production database (Phase 1): DATABASE_URL
 

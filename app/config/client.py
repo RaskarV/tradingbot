@@ -109,6 +109,8 @@ def parse_client(raw: dict) -> ClientConfig:
         errors.append("client.slug must be lowercase letters/digits/_/-")
     name = need(c, "name", "client")
     cc = c.get("default_country_code", "+91") if isinstance(c, dict) else "+91"
+    if not isinstance(cc, str) or not re.fullmatch(r"\+[1-9]\d{0,3}", cc):
+        errors.append("client.default_country_code must be a valid international dialing prefix such as '+91'")
     notice = need(c, "privacy_notice", "client")
 
     funnel = raw.get("funnel", {}) or {}
@@ -142,6 +144,8 @@ def parse_client(raw: dict) -> ClientConfig:
     if not magnets:
         errors.append("at least one lead magnet (the free guide) is required")
     guide_id = (funnel.get("guide_magnet_id") or (magnets[0]["id"] if magnets else ""))
+    if magnets and guide_id not in {m.get("id") for m in magnets}:
+        errors.append(f"funnel.guide_magnet_id '{guide_id}' does not reference a lead_magnets id")
 
     booking = raw.get("booking", {}) or {}
     secrets = raw.get("secrets", {}) or {}

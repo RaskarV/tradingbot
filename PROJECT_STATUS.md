@@ -20,7 +20,7 @@ reel -> bot link -> name + phone -> questions -> free guide -> book a call? -> s
 | OpenAI adapter | Not built |
 | Console simulator (`python -m app.main console`) | Implemented, smoke-tested |
 | Telegram adapter (aiogram 3 long polling, contact-share button, own-contact check) | Written, **UNTESTED** (aiogram not installable in the build sandbox; no bot token) |
-| Booking webhook (Cal.com/Calendly) | Not built; `FlowEngine.confirm_booking()` is the hook it will call |
+| Booking webhook (Cal.com) | Implemented, HMAC-signature verified and tested with mock payloads; real Cal.com account testing remains pending |
 | PostgreSQL, Alembic, tenant isolation (RLS) | Not built (Phase 1). Storage is in-memory, so production start is refused |
 | Retrieval over documents (pgvector RAG) | Not built (Phase 7). The knowledge tool searches approved FAQ entries only |
 | REST API, auth/RBAC, Next.js dashboard | Not built (Phases 5-6) |

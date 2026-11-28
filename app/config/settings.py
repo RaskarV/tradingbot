@@ -58,8 +58,8 @@ def production_problems(settings: Settings, client) -> list[str]:
     for p in find_placeholders(client.raw):
         problems.append(f"client config still has an unfilled value at '{p}'")
     if client.llm_enabled:
-        if settings.env.get("LLM_PROVIDER", "none").strip().lower() != "anthropic":
-            problems.append("llm.enabled is true but LLM_PROVIDER is not a real provider (anthropic)")
+        if settings.env.get("LLM_PROVIDER", "none").strip().lower() not in ("anthropic", "groq"):
+            problems.append("llm.enabled is true but LLM_PROVIDER is not a real provider (anthropic | groq)")
         if settings.get("LLM_MODEL") is None:
             problems.append("environment variable LLM_MODEL is missing or a placeholder")
     if not client.legal_review_completed:

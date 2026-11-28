@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -18,11 +19,12 @@ from app.notifications.notifier import ConsoleNotifier
 from app.storage.memory import InMemoryStore
 
 
-def load_dotenv(path=".env"):
+def load_dotenv(path=".env", warn_missing=True):
     p = Path(path)
     if not p.exists():
-        print(f"[warn] {p.resolve()} not found - environment variables will not be loaded "
-              "(the file must be named exactly .env and sit in the project folder)", file=sys.stderr)
+        if warn_missing:
+            print(f"[warn] {p.resolve()} not found - environment variables will not be loaded "
+                  "(the file must be named exactly .env and sit in the project folder)", file=sys.stderr)
         return
     for line in p.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
@@ -46,7 +48,12 @@ def build_runtime(settings, client, store, gateway, notifier):
         agent = AgentRunner(provider, store, notifier, client,
                             allow_general_education=client.llm_allow_general_education,
                             max_rounds=client.llm_max_rounds, history_messages=client.llm_history)
-    return (FlowEngine(store, outbound, notifier, client, settings, agent=agent),
+    sink = None
+    url, secret = settings.get("SHEETS_WEBHOOK_URL"), settings.get("SHEETS_WEBHOOK_SECRET")
+    if url and secret:
+        from app.leads.sheets_sink import SheetsSink
+        sink = SheetsSink(url, secret)
+    return (FlowEngine(store, outbound, notifier, client, settings, agent=agent, lead_sink=sink),
             FollowupScheduler(store, outbound, client, settings))
 
 
@@ -101,7 +108,9 @@ def main(argv=None) -> int:
     ap.add_argument("--llm", choices=["mock"], help="console only: use the mock LLM (no API key)")
     ap.add_argument("--enable-followups", action="store_true", help="console only: simulate follow-ups")
     a = ap.parse_args(argv)
-    load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    load_dotenv(".env.local", warn_missing=False)
+    load_dotenv(".env")
     try:
         client = load_client(a.client)
         env = dict(os.environ)
@@ -120,6 +129,7 @@ def main(argv=None) -> int:
             raise SystemExit("Production needs the Phase 1 PostgreSQL store; in-memory storage is dev-only.")
         assert_startup_ok(settings, client)
         from app.bots.telegram_bot import run_polling
+        print("Bot starting (Ctrl+C to stop). Send /start to your bot in Telegram.", flush=True)
         store = InMemoryStore()
         asyncio.run(run_polling(settings, client, store,
                                 lambda gw, nt: build_runtime(settings, client, store, gw, nt)))

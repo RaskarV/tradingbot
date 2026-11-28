@@ -240,3 +240,35 @@ class AnthropicConversionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GroqAdapterTests(unittest.TestCase):
+    def test_factory_builds_groq_and_rejects_placeholder_key(self):
+        from app.ai.groq_provider import GroqProvider
+        with self.assertRaises(ConfigError):
+            build_provider(Settings(env={"LLM_PROVIDER": "groq", "LLM_API_KEY": "PLACEHOLDER", "LLM_MODEL": "m"}))
+        p = build_provider(Settings(env={"LLM_PROVIDER": "groq", "LLM_API_KEY": "k", "LLM_MODEL": "m"}))
+        self.assertIsInstance(p, GroqProvider)
+        self.assertEqual(p.url, "https://api.groq.com/openai/v1/chat/completions")
+
+    def test_message_and_tool_conversion(self):
+        from app.ai import groq_provider as gp
+        msgs = [Message("user", "hi"),
+                Message("assistant", "", tool_calls=[ToolCall("c1", "lookup", {"q": "fee"})]),
+                Message("tool", "10000", tool_call_id="c1", name="lookup")]
+        out = gp.convert_messages("SYS", msgs)
+        self.assertEqual(out[0], {"role": "system", "content": "SYS"})
+        self.assertEqual(out[2]["tool_calls"][0]["function"]["arguments"], '{"q": "fee"}')
+        self.assertEqual(out[3], {"role": "tool", "tool_call_id": "c1", "content": "10000"})
+        spec = gp.convert_tools([{"name": "t", "description": "d", "input_schema": {"type": "object"}}])
+        self.assertEqual(spec[0]["function"]["parameters"], {"type": "object"})
+
+    def test_parse_response(self):
+        from app.ai import groq_provider as gp
+        r = gp.parse_response({"choices": [{"message": {"content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "t", "arguments": '{"a": 1}'}},
+            {"id": "c2", "type": "function", "function": {"name": "t", "arguments": "not json"}}]}}]})
+        self.assertEqual([c.args for c in r.tool_calls], [{"a": 1}, {}])
+        self.assertEqual(gp.parse_response({"choices": [{"message": {"content": " hello "}}]}).text, "hello")
+        with self.assertRaises(ProviderError):
+            gp.parse_response({})

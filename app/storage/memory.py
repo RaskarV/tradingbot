@@ -23,6 +23,9 @@ class Lead:
     guide_sent: bool = False
     booking_link_sent: bool = False
     qualified: bool = False
+    yes_alerted: bool = False            # sales already told this lead tapped "Yes"
+    human_requested_at: Optional[datetime] = None
+    booking_slot: Optional[str] = None
 
 
 @dataclass

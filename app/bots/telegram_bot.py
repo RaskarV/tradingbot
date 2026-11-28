@@ -3,6 +3,7 @@ installed in the build sandbox and no real bot token is available. Test with a t
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 from app.messaging.gateways import CONTACT_BUTTON
@@ -33,7 +34,10 @@ class TelegramNotifier:
 
     async def notify(self, text: str):
         if self.chat_id:
-            await self.bot.send_message(self.chat_id, text)
+            try:
+                await self.bot.send_message(self.chat_id, text)
+            except Exception as exc:  # noqa: BLE001 - e.g. sales chat never pressed Start
+                logging.getLogger("notifier").error("sales notification failed: %s", type(exc).__name__)
 
 
 async def run_polling(settings, client, store, build_runtime):
@@ -72,8 +76,12 @@ async def run_polling(settings, client, store, build_runtime):
             await scheduler.run_due(datetime.now(timezone.utc))
             await asyncio.sleep(60)
 
+    from app.bookings.calcom_webhook import start_server
+    runner = await start_server(settings, engine, store, notifier)
     task = asyncio.create_task(ticker())
     try:
         await dp.start_polling(bot)
     finally:
         task.cancel()
+        if runner is not None:
+            await runner.cleanup()

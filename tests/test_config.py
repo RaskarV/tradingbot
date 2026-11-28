@@ -52,6 +52,18 @@ class ClientConfigTests(unittest.TestCase):
         with self.assertRaises(ClientConfigError):
             parse_client(r)
 
+    def test_guide_magnet_must_exist(self):
+        r = self.raw()
+        r["funnel"]["guide_magnet_id"] = "missing_guide"
+        with self.assertRaises(ClientConfigError):
+            parse_client(r)
+
+    def test_default_country_code_must_be_valid(self):
+        r = self.raw()
+        r["client"]["default_country_code"] = "91"
+        with self.assertRaises(ClientConfigError):
+            parse_client(r)
+
     def test_missing_message_template_rejected(self):
         r = self.raw(); del r["messages"]["guide_intro"]
         with self.assertRaises(ClientConfigError):

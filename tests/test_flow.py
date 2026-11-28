@@ -109,6 +109,10 @@ class FunnelDiagramTests(unittest.IsolatedAsyncioTestCase):
         lead = app["store"].get_lead(1)
         self.assertFalse(lead.consent_given)
         self.assertEqual(lead.stage, "consent_pending")
+        self.assertIsNone(lead.name)
+        self.assertIsNone(lead.phone)
+        self.assertEqual(lead.answers, {})
+        self.assertFalse(lead.guide_sent)
 
     async def test_declined_consent_stores_nothing_more(self):
         app = build()
@@ -148,9 +152,20 @@ class FunnelDiagramTests(unittest.IsolatedAsyncioTestCase):
         app = build(client_path=ROOT / "clients" / "clientone.yaml")
         e = app["engine"]
         await run_to_guide(app)
-        await e.handle(1, "What is the course fee?", now=T0)
+        await e.handle(1, "What topics does the syllabus cover?", now=T0)   # answer still FILL_IN
         self.assertNotIn("FILL_IN", texts(app)[-1])
         self.assertIn("won't guess", texts(app)[-1])
+
+    async def test_clientone_real_fee_duration_and_name(self):
+        from tests.helpers import ROOT
+        app = build(client_path=ROOT / "clients" / "clientone.yaml")
+        e = app["engine"]
+        await run_to_guide(app)
+        for q, expect in [("What is the course fee?", "₹20,000"), ("how much does it cost", "₹20,000"),
+                          ("How long is the course?", "2 months"),
+                          ("what is the course name", "Stock Market Trading Operations and Management")]:
+            await e.handle(1, q, now=T0)
+            self.assertIn(expect, texts(app)[-1], q)
 
     async def test_duplicate_telegram_update_is_idempotent(self):
         app = build()
