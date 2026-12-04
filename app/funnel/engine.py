@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.bookings.links import personal_booking_url
 from app.compliance.rules import is_advice_request
+from app.config.settings import resolve_magnet_path
 from app.knowledge.lookup import lookup_verified_information
 from app.messaging.gateways import CONTACT_BUTTON
 
@@ -411,7 +412,7 @@ class FlowEngine:
             return
         lead.awaiting, lead.guide_sent, lead.stage = None, True, "guide_sent"
         magnet = next(m for m in self.client.lead_magnets if m["id"] == self.client.guide_magnet_id)
-        path = self.settings.get(magnet["path_env"])
+        path = resolve_magnet_path(self.settings, magnet)
         delivered = False
         if path and self._file_exists(path):
             res = await self._msg(c, "guide_intro", "resource", attachment=path)
@@ -464,7 +465,7 @@ class FlowEngine:
                 await self._alert_yes(c)
             elif kind == "resource":
                 magnet = next(m for m in self.client.lead_magnets if m["id"] == rid)
-                path = self.settings.get(magnet["path_env"])
+                path = resolve_magnet_path(self.settings, magnet)
                 if path and self._file_exists(path):
                     await self._say(c, f"Here is {magnet.get('title', 'your resource')}.", "resource",
                                     attachment=path)

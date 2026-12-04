@@ -9,7 +9,7 @@ Run `python -m app.main check-config` any time: it lists exactly what is still m
 - [ ] LLM provider account owned by the client: LLM_PROVIDER=anthropic or groq, LLM_API_KEY, LLM_MODEL (model id from provider docs)
 - [ ] Google Sheet + Apps Script for lead saving (GOOGLE_SHEET_SETUP.md): SHEETS_WEBHOOK_URL, SHEETS_WEBHOOK_SECRET
 - [ ] Cal.com account, event with a required phone field, webhook secret: CAL_WEBHOOK_SECRET
-- [ ] Free guide PDF file: FREE_GUIDE_PATH
+- [ ] Free guide PDF file: replace guides/free_guide.pdf (sample) and set FREE_GUIDE_PATH=guides/free_guide.pdf
 - [ ] Production database (Phase 1): DATABASE_URL
 
 ## Content (fill in clients/clientone.yaml)

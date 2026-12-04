@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config.client import ClientConfigError, load_client
-from app.config.settings import ConfigError, Settings, assert_startup_ok
+from app.config.settings import ConfigError, Settings, assert_startup_ok, resolve_magnet_path
 from app.followups.scheduler import FollowupScheduler
 from app.funnel.engine import FlowEngine
 from app.messaging.gateways import ConsoleGateway
@@ -63,7 +63,7 @@ def runtime_warnings(settings, client) -> list:
     """Things that silently break the live flow even though the bot starts."""
     w = []
     magnet = next((m for m in client.lead_magnets if m["id"] == client.guide_magnet_id), None)
-    path = settings.get(magnet["path_env"]) if magnet else None
+    path = resolve_magnet_path(settings, magnet) if magnet else None
     if not path:
         w.append(f"{magnet['path_env'] if magnet else 'FREE_GUIDE_PATH'} is not set: users will be told the team "
                  "will send the guide (no file is delivered)")

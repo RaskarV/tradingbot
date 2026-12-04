@@ -53,7 +53,7 @@ qualification:
     - { key: learning_goal, prompt: "What would you most like to learn or achieve through a course like this?" }
     - { key: time_commitment, prompt: "Roughly how many hours a week could you set aside for learning?" }
 lead_magnets:
-  - { id: free_guide, title: Free Stock Market Learning Guide, path_env: FREE_GUIDE_PATH }
+  - { id: free_guide, title: Free Stock Market Learning Guide, path_env: FREE_GUIDE_PATH, default_path: guides/free_guide.pdf }
 booking: { provider: calcom, url_env: BOOKING_URL }
 followups:
   schedule:                            # days counted from the moment the free guide is delivered

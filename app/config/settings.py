@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
@@ -45,6 +46,23 @@ class Settings:
     @property
     def followups_enabled(self) -> bool:
         return _truthy(self.env.get("FOLLOWUPS_ENABLED", "false"))
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def resolve_magnet_path(settings: "Settings", magnet: dict) -> Optional[str]:
+    """Where a lead-magnet file lives. The env var (path_env) wins; otherwise the optional
+    default_path from the client yaml (relative to the project folder, e.g. guides/free_guide.pdf).
+    Production startup still requires the env var, so a sample file can never go live by accident."""
+    path = settings.get(magnet["path_env"])
+    if path:
+        return path
+    default = magnet.get("default_path")
+    if default:
+        p = Path(default)
+        return str(p if p.is_absolute() else PROJECT_ROOT / p)
+    return None
 
 
 def production_problems(settings: Settings, client) -> list[str]:
