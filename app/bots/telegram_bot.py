@@ -74,6 +74,7 @@ async def run_polling(settings, client, store, build_runtime):
     async def ticker():
         while True:
             await scheduler.run_due(datetime.now(timezone.utc))
+            await engine.flush_sheets()
             await asyncio.sleep(60)
 
     from app.bookings.calcom_webhook import start_server

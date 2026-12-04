@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from app.bookings.links import personal_booking_url
+
 MAX_ATTEMPTS = 3
 RETRY_DELAY = timedelta(hours=1)
 
@@ -28,7 +30,7 @@ class FollowupScheduler:
                 continue
             text = job.text.format_map(_Safe(
                 name=lead.name or "there", client_name=self.client.name,
-                booking_url=self.settings.get(self.client.booking_url_env) or "[BOOKING_URL not configured]"))
+                booking_url=personal_booking_url(self.settings.get(self.client.booking_url_env), lead)))
             res = await self.outbound.send(lead, text, kind="followup", now=now)
             if res.status == "sent":
                 job.status = "sent"; stats["sent"] += 1

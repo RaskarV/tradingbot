@@ -20,7 +20,8 @@ class Lead:
     consent_given: bool = False
     opted_out: bool = False
     booked: bool = False
-    guide_sent: bool = False
+    guide_sent: bool = False             # the funnel step ran (stage moved on, follow-ups scheduled)
+    guide_delivered: bool = False        # the guide FILE was really sent to the user
     booking_link_sent: bool = False
     qualified: bool = False
     yes_alerted: bool = False            # sales already told this lead tapped "Yes"
@@ -51,6 +52,7 @@ class InMemoryStore:
         self.handoffs: list[dict] = []
         self.jobs: list[Job] = []
         self._seen: set = set()
+        self.booking_leads: dict[str, int] = {}     # Cal.com booking uid -> Telegram user id
         self._ids = itertools.count(1)
 
     def get_lead(self, user_id): return self.leads.get(user_id)

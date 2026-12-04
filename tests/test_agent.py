@@ -40,7 +40,7 @@ class AgentConversationTests(unittest.IsolatedAsyncioTestCase):
         app = await self.asked(llm)
         system = llm.calls[0]["system"]
         for needle in ["Test Academy", "AI, not a human", "Never invent business facts", "untrusted",
-                       "Asha Rao", "experience_level", "Free guide already sent: yes"]:
+                       "Asha Rao", "experience_level", "Free guide file actually delivered to this user: yes"]:
             self.assertIn(needle, system)
         for secret in ["9876543210", "cal.example", "/tmp/guide.pdf"]:
             self.assertNotIn(secret, system)

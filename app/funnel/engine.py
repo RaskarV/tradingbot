@@ -9,11 +9,14 @@ Replies are drafts: every one goes through OutboundMessageService.
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from app.bookings.links import personal_booking_url
 from app.compliance.rules import is_advice_request
 from app.knowledge.lookup import lookup_verified_information
 from app.messaging.gateways import CONTACT_BUTTON
@@ -33,6 +36,12 @@ TALK_RE = re.compile(
     r"|\b(real|actual)\s+(person|human)\b|\bhuman\s+(agent|help|support)\b"
     r"|^\s*(human|agent|representative)\s*[.!?]*\s*$|\bcall me\b", re.I)
 PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# An LLM reply that says the guide was sent/attached while no file was really delivered.
+CLAIMS_GUIDE_SENT = re.compile(
+    r"\b(sent|attached|delivered|emailed|shared)\b.{0,40}\bguide\b"
+    r"|\bguide\b.{0,40}\b(has been|have been|was|is|is now)\s+(sent|attached|delivered|shared)\b"
+    r"|\bhere(?:'s| is)\b.{0,20}\bguide\b", re.I)
+log = logging.getLogger("funnel")
 
 B_CONSENT = ["I agree", "No thanks"]
 B_BOOK = ["Yes, book a call", "Not now"]
@@ -85,6 +94,8 @@ class FlowEngine:
         self._sync_pending: dict = {}
         self._syncing: set = set()
         self._sync_tasks: set = set()
+        self._dirty: dict = {}                    # rows whose last Sheets push failed
+        self._file_exists = os.path.isfile        # replaceable in tests
         self.store, self.outbound, self.notifier = store, outbound, notifier
         self.client, self.settings = client, settings
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -96,7 +107,8 @@ class FlowEngine:
 
     def _render(self, template: str, lead) -> str:
         ctx = _Safe(client_name=self.client.name, name=(lead.name or "there"),
-                    booking_url=self._booking_url(), privacy_notice=self.client.privacy_notice)
+                    booking_url=personal_booking_url(self.settings.get(self.client.booking_url_env), lead),
+                    privacy_notice=self.client.privacy_notice)
         try:
             return template.format_map(ctx)
         except (KeyError, ValueError, IndexError, AttributeError):
@@ -186,8 +198,11 @@ class FlowEngine:
                 try:
                     await self.lead_sink.push(row)
                     self._synced[user_id] = comparable(row)
-                except Exception as exc:  # noqa: BLE001 - stays "dirty" and is retried on the lead's next event
+                    self._dirty.pop(user_id, None)
+                except Exception as exc:  # noqa: BLE001 - kept in _dirty; flush_sheets() retries it
+                    self._dirty[user_id] = row
                     self.store.audit("sheet_sync_failed", user_id=user_id, error=str(exc)[:80])
+                    log.warning("Google Sheet update failed for lead %s (%s); will retry", user_id, exc)
                     break
         finally:
             self._syncing.discard(user_id)
@@ -195,6 +210,48 @@ class FlowEngine:
                 task = asyncio.create_task(self._push_row(user_id))
                 self._sync_tasks.add(task)
                 task.add_done_callback(self._sync_tasks.discard)
+
+    async def flush_sheets(self) -> int:
+        """Retry every lead row whose last push failed. Called every minute by the bot's ticker."""
+        if self.lead_sink is None:
+            return 0
+        n = 0
+        for uid, row in list(self._dirty.items()):
+            if uid in self._syncing or uid in self._sync_pending:
+                continue
+            self._sync_pending[uid] = row
+            self._syncing.add(uid)
+            await self._push_row(uid)
+            n += 1
+        return n
+
+    def record_booking(self, row: dict):
+        """Write a Cal.com booking to the 'Bookings' tab in the background, retrying a few times."""
+        if self.lead_sink is None or not hasattr(self.lead_sink, "push_booking"):
+            return
+        async def run():
+            for delay in (0, 5, 30, 120):
+                await asyncio.sleep(delay)
+                try:
+                    await self.lead_sink.push_booking(row)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("Bookings sheet update failed for %s (%s)", row.get("booking_uid"), exc)
+            self.store.audit("booking_sheet_failed", uid=row.get("booking_uid"))
+            await self._alert(f"Booking {row.get('booking_uid')} could not be written to Google Sheets. "
+                              f"Attendee: {row.get('attendee_name')} Slot: {row.get('slot_start')}")
+        task = asyncio.create_task(run())
+        self._sync_tasks.add(task)
+        task.add_done_callback(self._sync_tasks.discard)
+
+    async def update_booking_slot(self, user_id, slot, now=None):
+        """A booked lead rescheduled: keep the Leads row's slot current."""
+        lead = self.store.get_lead(user_id)
+        if lead is None or not lead.booked:
+            return False
+        lead.booking_slot = slot
+        self._sync(user_id, now or self.clock())
+        return True
 
     async def _handle(self, user_id, text="", *, update_id=None, contact_phone=None, now=None):
         if update_id is not None and self.store.seen_update((user_id, update_id)):
@@ -263,7 +320,7 @@ class FlowEngine:
             lead.name, lead.phone = None, None
             lead.answers = {}
             lead.awaiting = None
-            lead.booked, lead.guide_sent = False, False
+            lead.booked, lead.guide_sent, lead.guide_delivered = False, False, False
             lead.booking_link_sent, lead.qualified = False, False
             lead.yes_alerted, lead.human_requested_at = False, None
             lead.booking_slot = None
@@ -355,11 +412,19 @@ class FlowEngine:
         lead.awaiting, lead.guide_sent, lead.stage = None, True, "guide_sent"
         magnet = next(m for m in self.client.lead_magnets if m["id"] == self.client.guide_magnet_id)
         path = self.settings.get(magnet["path_env"])
-        if path:
-            await self._msg(c, "guide_intro", "resource", attachment=path)
+        delivered = False
+        if path and self._file_exists(path):
+            res = await self._msg(c, "guide_intro", "resource", attachment=path)
+            delivered = res.status == "sent"
+            if not delivered:
+                self.store.audit("guide_send_failed", user_id=lead.user_id, status=res.status, reason=res.reason)
         else:
-            self.store.audit("guide_path_unset", user_id=lead.user_id)
+            self.store.audit("guide_path_unset" if not path else "guide_file_missing", user_id=lead.user_id)
+        lead.guide_delivered = delivered
+        if not delivered:
             await self._msg(c, "guide_unavailable", "resource")
+            await self._alert("FREE GUIDE NOT DELIVERED - please send it manually\n" + self._lead_card(lead)
+                              + "\n(Check FREE_GUIDE_PATH in .env: it must point to an existing file.)")
         for step in self.client.followup_steps:
             self.store.add_job(lead.user_id, step.day, step.text, c.now + timedelta(days=step.day))
         await self._msg(c, "booking_offer", buttons=B_BOOK)
@@ -382,6 +447,10 @@ class FlowEngine:
         reply = await self.agent.run(c.lead, text, c.now)
         if not reply.ok:
             return False
+        if not c.lead.guide_delivered and CLAIMS_GUIDE_SENT.search(reply.text):
+            self.store.audit("agent_false_guide_claim", user_id=c.lead.user_id)   # never say a guide was sent when it was not
+            await self._msg(c, "guide_unavailable", "answer")
+            return True
         res = await self._say(c, reply.text, "agent", raw=True)          # LLM text is never templated
         if res.status == "blocked":                                       # compliance gate said no
             await self._msg(c, "faq_fallback")
@@ -396,8 +465,15 @@ class FlowEngine:
             elif kind == "resource":
                 magnet = next(m for m in self.client.lead_magnets if m["id"] == rid)
                 path = self.settings.get(magnet["path_env"])
-                await self._say(c, f"Here is {magnet.get('title', 'your resource')}.", "resource",
-                                attachment=path)
+                if path and self._file_exists(path):
+                    await self._say(c, f"Here is {magnet.get('title', 'your resource')}.", "resource",
+                                    attachment=path)
+                else:
+                    self.store.audit("resource_file_missing", user_id=c.lead.user_id, resource=rid)
+                    await self._say(c, f"{magnet.get('title', 'That resource')} isn't available right now - "
+                                       "I've let our team know and they will share it with you.", "resource")
+                    await self._alert(f"Resource '{rid}' could not be sent (file missing) to lead "
+                                      f"{c.lead.user_id}\n" + self._lead_card(c.lead))
         return True
 
     async def _answer_question(self, c: Ctx, text: str):

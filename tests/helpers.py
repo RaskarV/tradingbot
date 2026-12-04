@@ -29,6 +29,7 @@ def build(env=None, client_path=FIXTURE, gateway=None, llm=None, agent_kwargs=No
         from app.agents.agent import AgentRunner
         agent = AgentRunner(llm, store, notifier, client, **(agent_kwargs or {}))
     engine = FlowEngine(store, outbound, notifier, client, settings, agent=agent)
+    engine._file_exists = lambda p: True          # the fake guide path does not exist on disk
     scheduler = FollowupScheduler(store, outbound, client, settings)
     return dict(settings=settings, client=client, store=store, gw=gw, notifier=notifier,
                 outbound=outbound, agent=agent, engine=engine, scheduler=scheduler)

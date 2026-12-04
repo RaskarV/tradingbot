@@ -76,8 +76,11 @@ class AgentTools:
         if magnet is None:
             return {"error": "unknown resource", "allowed": [m["id"] for m in self.client.lead_magnets]}
         if rid == self.client.guide_magnet_id:
-            if self.lead.guide_sent:
+            if self.lead.guide_delivered:
                 return {"status": "already_sent"}
+            if self.lead.guide_sent:
+                return {"status": "unavailable", "note": "The guide file could NOT be delivered. Do not say it was "
+                                                         "sent. Tell the user the team will share it, and escalate."}
             return {"status": "not_yet", "note": "The free guide is delivered automatically after the "
                                                  "short intro questions. Tell the user that."}
         self.actions.append(("resource", rid))

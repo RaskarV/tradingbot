@@ -10,13 +10,17 @@ def build_system_prompt(client, lead, *, allow_general_education: bool) -> str:
     state = [f"Lead name: {lead.name or 'unknown'}",
              f"Funnel stage: {lead.stage}",
              f"Qualification answers already collected (do NOT ask again): {known}",
-             f"Free guide already sent: {'yes' if lead.guide_sent else 'no'}",
+             f"Free guide file actually delivered to this user: {'yes' if lead.guide_delivered else 'NO'}",
              f"Call already booked: {'yes' if lead.booked else 'no'}"]
     edu = ("You may explain basic, general market concepts (for example what a stop-loss or a "
            "diversified portfolio is) in simple educational terms. Never discuss specific securities, "
            "price predictions or what anyone should do with their own money."
            if allow_general_education else
            "Explain concepts ONLY using facts returned by lookup_verified_information.")
+    if not lead.guide_delivered:
+        state.append("IMPORTANT: no guide file has been sent to this user (it may be unavailable). Never say or imply "
+                     "that a guide was sent, attached or is included. If asked, say the team will share it, "
+                     "and call escalate_to_human.")
     return f"""You are the automated assistant for {client.name}, {raw.get('business_description', '')}.
 You are an AI, not a human. If asked, say so plainly. Never claim to be a person.
 Audience: {raw.get('target_audience', '')}. Voice: {voice}.

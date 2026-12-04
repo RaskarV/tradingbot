@@ -31,7 +31,9 @@ def load_dotenv(path=".env", warn_missing=True):
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             v = v.strip()
-            if v[:1] in ("'", '"'):
+            if v.startswith("#"):
+                v = ""                                   # "KEY=   # comment" means the value is empty
+            elif v[:1] in ("'", '"'):
                 v = v.strip(v[0])
             else:
                 v = v.split(" #", 1)[0].split("\t#", 1)[0].strip()   # drop trailing "# comment"
@@ -57,9 +59,51 @@ def build_runtime(settings, client, store, gateway, notifier):
             FollowupScheduler(store, outbound, client, settings))
 
 
+def runtime_warnings(settings, client) -> list:
+    """Things that silently break the live flow even though the bot starts."""
+    w = []
+    magnet = next((m for m in client.lead_magnets if m["id"] == client.guide_magnet_id), None)
+    path = settings.get(magnet["path_env"]) if magnet else None
+    if not path:
+        w.append(f"{magnet['path_env'] if magnet else 'FREE_GUIDE_PATH'} is not set: users will be told the team "
+                 "will send the guide (no file is delivered)")
+    elif not os.path.isfile(path):
+        w.append(f"guide file not found at {path!r}: no guide will be delivered")
+    if not settings.get("CAL_WEBHOOK_SECRET"):
+        w.append("CAL_WEBHOOK_SECRET is empty: the Cal.com webhook server is OFF, bookings will NOT reach the bot "
+                 "or the Google Sheet")
+    if not (settings.get("SHEETS_WEBHOOK_URL") and settings.get("SHEETS_WEBHOOK_SECRET")):
+        w.append("SHEETS_WEBHOOK_URL / SHEETS_WEBHOOK_SECRET not set: leads are NOT saved to Google Sheets")
+    return w
+
+
+def cmd_sheet_test(settings) -> int:
+    """Send one test row to the Leads and Bookings tabs and say exactly what went wrong, if anything."""
+    from app.leads.sheets_sink import BOOKING_COLUMNS, COLUMNS, SheetsSink
+    url, secret = settings.get("SHEETS_WEBHOOK_URL"), settings.get("SHEETS_WEBHOOK_SECRET")
+    if not (url and secret):
+        print("SHEETS_WEBHOOK_URL / SHEETS_WEBHOOK_SECRET are not set.")
+        return 1
+    sink, rc = SheetsSink(url, secret), 0
+    for kind, cols in (("lead", COLUMNS), ("booking", BOOKING_COLUMNS)):
+        row = {c: "" for c in cols}
+        row.update({"updated_at": "sheet-test", "name": "TEST ROW (delete me)", "telegram_id": "0",
+                    "attendee_name": "TEST ROW (delete me)", "booking_uid": "test-0"})
+        try:
+            sink._post(row, kind)
+            print(f"{kind}: OK - a test row was written")
+        except Exception as exc:  # noqa: BLE001
+            rc = 1
+            print(f"{kind}: FAILED ({exc}). 'script_rejected_request' = wrong secret, or the Apps Script was not "
+                  "re-deployed as a New version / is not set to 'Anyone'. URLError/HTTPError = URL or network.")
+    return rc
+
+
 def cmd_check(settings, client) -> int:
     problems = assert_startup_ok(settings, client)
     print(f"client={client.slug} env={settings.app_env}")
+    for w in runtime_warnings(settings, client):
+        print(" [warn]", w)
     if problems:
         print(f"{len(problems)} item(s) still needed before production:")
         for p in problems:
@@ -103,7 +147,7 @@ async def cmd_console(settings, client):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="app.main")
-    ap.add_argument("command", choices=["check-config", "console", "telegram"])
+    ap.add_argument("command", choices=["check-config", "console", "telegram", "sheet-test"])
     ap.add_argument("--client", default="clients/clientone.yaml")
     ap.add_argument("--llm", choices=["mock"], help="console only: use the mock LLM (no API key)")
     ap.add_argument("--enable-followups", action="store_true", help="console only: simulate follow-ups")
@@ -119,6 +163,8 @@ def main(argv=None) -> int:
         if a.llm and a.command == "console":
             env["LLM_PROVIDER"] = a.llm
         settings = Settings(env=env)
+        if a.command == "sheet-test":
+            return cmd_sheet_test(settings)
         if a.command == "check-config":
             return cmd_check(settings, client)
         if a.command == "console":
@@ -128,6 +174,8 @@ def main(argv=None) -> int:
         if settings.app_env == "production":
             raise SystemExit("Production needs the Phase 1 PostgreSQL store; in-memory storage is dev-only.")
         assert_startup_ok(settings, client)
+        for w in runtime_warnings(settings, client):
+            print(f"[warn] {w}", file=sys.stderr)
         from app.bots.telegram_bot import run_polling
         print("Bot starting (Ctrl+C to stop). Send /start to your bot in Telegram.", flush=True)
         store = InMemoryStore()

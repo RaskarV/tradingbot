@@ -15,6 +15,8 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from app.leads.sheets_sink import booking_row
+
 log = logging.getLogger("calcom_webhook")
 MAX_BODY = 256 * 1024
 
@@ -87,6 +89,11 @@ async def handle_event(raw: bytes, signature, *, secret, engine, store, notifier
     start = payload.get("startTime")
     who = ", ".join(str(a.get("name")) for a in payload.get("attendees") or [] if isinstance(a, dict)) or "unknown"
 
+    def record(lead, note=""):
+        rec = getattr(engine, "record_booking", None)
+        if rec is not None:
+            rec(booking_row(event, payload, now, lead=lead, note=note))
+
     if event == "BOOKING_CREATED":
         uid = payload.get("uid")
         if uid and store.seen_update(("calcom", uid)):
@@ -94,12 +101,27 @@ async def handle_event(raw: bytes, signature, *, secret, engine, store, notifier
         lead, why = find_lead(store, payload)
         if lead is None:
             store.audit("calcom_unmatched", reason=why, uid=uid)
+            record(None, why)                                   # still visible in the Bookings tab
             await notifier.notify(f"Cal.com booking could NOT be matched to a Telegram lead ({why}).\n"
                                   f"Attendee: {who}\nSlot: {start}\nPlease check manually.")
             return 200, "unmatched"
         await engine.confirm_booking(lead.user_id, now, slot=str(start) if start else None)
+        store.booking_leads[str(uid)] = lead.user_id
+        record(lead, f"matched by {why}")
         return 200, "confirmed"
     if event in ("BOOKING_CANCELLED", "BOOKING_RESCHEDULED"):
+        uid, old_uid = payload.get("uid"), payload.get("rescheduleUid")
+        owner = store.booking_leads.get(str(old_uid)) or store.booking_leads.get(str(uid))
+        lead = store.get_lead(owner) if owner is not None else None
+        if event == "BOOKING_RESCHEDULED" and lead is not None:
+            store.booking_leads[str(uid)] = lead.user_id
+            await engine.update_booking_slot(lead.user_id, str(start) if start else None, now)
+        record(lead, "" if lead else "not linked to a known lead")
+        if event == "BOOKING_RESCHEDULED" and old_uid:       # mark the old slot as replaced
+            old = dict(payload, uid=old_uid)
+            rec = getattr(engine, "record_booking", None)
+            if rec is not None:
+                rec(booking_row("BOOKING_CANCELLED", old, now, lead=lead, note=f"replaced by {uid}"))
         await notifier.notify(f"Cal.com: {event.split('_')[1].lower()} booking.\nAttendee: {who}\nSlot: {start}")
         return 200, "noted"
     return 200, "ignored"
